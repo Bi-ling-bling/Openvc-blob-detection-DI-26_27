@@ -1,6 +1,10 @@
 import unittest
 
-from quadrant_control import QuadrantController, SimulatedTransport, quadrant_for_bits, shortest_delta
+from quadrant_control import (
+    QuadrantController, SimulatedTransport, quadrant_for_bits, shortest_delta,
+    STEPS_PER_REV, GEAR_REDUCTION, OUTPUT_STEPS_PER_REV, STEPS_PER_QUADRANT,
+    JOG_PULSES, MOVE_TIMEOUT, READY_LINE, motion_duration,
+)
 
 
 class ControllerTests(unittest.TestCase):
@@ -10,7 +14,7 @@ class ControllerTests(unittest.TestCase):
         self.controller = QuadrantController(self.transport, lambda: self.now)
         self.controller.poll()
 
-    def advance(self, seconds=6):
+    def advance(self, seconds=60):
         for _ in range(round(seconds * 10)):
             self.now += 0.1
             self.controller.poll()
@@ -37,14 +41,53 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(self.targets(), [])
 
     def test_all_shortest_paths_and_wrapped_positions(self):
-        for position in range(-6400, 6401, 40):
+        for position in range(-2 * OUTPUT_STEPS_PER_REV, 2 * OUTPUT_STEPS_PER_REV + 1, JOG_PULSES):
             for q in range(1, 5):
                 delta = shortest_delta(position, q)
-                self.assertLessEqual(abs(delta), 1600)
-                self.assertEqual((position + delta) % 3200, (q - 1) * 800)
-        self.assertEqual(shortest_delta(0, 4), -800)
-        self.assertEqual(shortest_delta(2400, 1), 800)
-        self.assertEqual(shortest_delta(0, 3), 1600)
+                self.assertLessEqual(abs(delta), 52800)
+                self.assertEqual((position + delta) % 105600, (q - 1) * 26400)
+        self.assertEqual(shortest_delta(0, 4), -26400)
+        self.assertEqual(shortest_delta(79200, 1), 26400)
+        self.assertEqual(shortest_delta(0, 3), 52800)
+
+    def test_33_to_1_output_counts_and_travel_times(self):
+        self.assertEqual(STEPS_PER_REV, 3200)
+        self.assertEqual(GEAR_REDUCTION, 33)
+        self.assertEqual(OUTPUT_STEPS_PER_REV, 105600)
+        self.assertEqual(STEPS_PER_QUADRANT, 26400)
+        self.assertEqual(JOG_PULSES, 1320)
+        self.assertAlmostEqual(motion_duration(26400), 46)
+        self.assertAlmostEqual(motion_duration(52800), 90)
+        self.assertGreater(MOVE_TIMEOUT, 90)
+
+    def test_geared_move_remains_active_past_old_timeout_then_completes(self):
+        self.zero()
+        self.controller.observe("1010")
+        self.controller.poll()
+        self.advance(25)
+        self.assertIsNotNone(self.controller.pending)
+        self.assertFalse(self.controller.failed)
+        self.advance(70)
+        self.assertEqual(self.controller.reached, 3)
+        self.assertEqual(self.transport.position, 52800)
+        self.assertFalse(self.controller.failed)
+
+    def test_old_or_mismatched_gear_firmware_never_arms(self):
+        for line in ("READY NEED_ZERO", "READY NEED_ZERO GEAR 1 OUTPUT_STEPS 3200"):
+            with self.subTest(line=line):
+                self.transport = SimulatedTransport(lambda: self.now)
+                self.transport.output = bytearray((line + "\n").encode())
+                self.controller = QuadrantController(self.transport, lambda: self.now)
+                with self.assertLogs("quadrant_control", level="WARNING"):
+                    self.controller.poll()
+                self.controller.zero()
+                self.controller.jog(JOG_PULSES)
+                self.assertFalse(self.controller.ready)
+                self.assertEqual(self.transport.commands, [])
+                with self.assertLogs("quadrant_control", level="ERROR"):
+                    self.advance(6.5)
+                self.assertTrue(self.controller.failed)
+                self.assertIn("GEAR 33", self.controller.fault_reason)
 
     def test_no_motion_without_zero(self):
         self.controller.observe("1111")
@@ -58,7 +101,7 @@ class ControllerTests(unittest.TestCase):
             self.controller.poll()
             self.advance()
             self.assertEqual(self.controller.reached, q)
-            self.assertEqual(self.transport.position, (q - 1) * 800)
+            self.assertEqual(self.transport.position, (q - 1) * STEPS_PER_QUADRANT)
         count = len(self.targets())
         for bits in ("1111", None, "1100", "1110", "1111"):
             self.controller.observe(bits)
@@ -72,7 +115,7 @@ class ControllerTests(unittest.TestCase):
         self.controller.poll()
         self.controller.observe("1010")
         self.controller.observe("1111")
-        self.advance(12)
+        self.advance(160)
         self.assertEqual([line.split()[-1] for line in self.targets()], ["2", "4"])
         self.assertEqual(self.controller.reached, 4)
 
@@ -100,13 +143,13 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(self.controller.failed)
 
     def test_jog_only_before_zero(self):
-        self.controller.jog(-40)
-        self.advance(2)
+        self.controller.jog(-JOG_PULSES)
+        self.advance(6)
         self.assertFalse(self.controller.failed)
         self.assertFalse(self.controller.calibrated)
         self.zero()
         before = len(self.transport.commands)
-        self.controller.jog(40)
+        self.controller.jog(JOG_PULSES)
         self.assertEqual(len(self.transport.commands), before)
 
     def test_unexpected_reset_invalidates_position(self):
@@ -115,7 +158,7 @@ class ControllerTests(unittest.TestCase):
         self.controller.poll()
         self.transport.motion = None
         self.transport.calibrated = False
-        self.transport._emit("READY NEED_ZERO")
+        self.transport._emit(READY_LINE)
         self.controller.poll()
         self.assertFalse(self.controller.calibrated)
         self.assertIsNone(self.controller.pending)
@@ -173,7 +216,7 @@ class ControllerTests(unittest.TestCase):
         self.controller.poll()
         end, position, reply = self.transport.motion
         self.transport.motion = (end + 100, position, reply)
-        self.advance(21)
+        self.advance(MOVE_TIMEOUT + 1)
         self.assertTrue(self.controller.failed)
 
     def test_fragmented_serial_replies(self):
@@ -195,13 +238,13 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(self.controller.calibrated)
         self.assertFalse(self.controller.failed)
         self.controller.zero()
-        self.controller.jog(40)
+        self.controller.jog(JOG_PULSES)
         self.assertEqual(self.transport.commands, [])
-        self.transport._emit("READY NEED_ZERO")
+        self.transport._emit(READY_LINE)
         self.controller.poll()
-        self.controller.jog(40)
-        self.advance(2)
-        self.assertEqual(self.transport.position, 40)
+        self.controller.jog(JOG_PULSES)
+        self.advance(6)
+        self.assertEqual(self.transport.position, JOG_PULSES)
         self.assertFalse(self.controller.failed)
         self.assertFalse(self.controller.calibrated)
         self.zero()
@@ -226,37 +269,38 @@ class ControllerTests(unittest.TestCase):
         self.controller.poll()
         self.assertFalse(self.controller.ready)
         self.assertEqual(self.transport.commands, [])
-        self.transport.output.extend(b"\x00READY NEED_ZERO\r\n")
+        self.transport.output.extend(b"\x00" + READY_LINE.encode() + b"\r\n")
         with self.assertLogs("quadrant_control", level="INFO"):
             self.controller.poll()
         self.assertTrue(self.controller.ready)
         self.assertFalse(self.controller.calibrated)
         self.assertFalse(self.controller.failed)
         self.assertEqual(self.transport.commands, [])
-        self.controller.jog(40)
-        self.advance(2)
-        self.assertEqual(self.transport.position, 40)
+        self.controller.jog(JOG_PULSES)
+        self.advance(6)
+        self.assertEqual(self.transport.position, JOG_PULSES)
         self.assertIsNone(self.controller.pending)
         self.assertFalse(self.controller.calibrated)
         self.assertFalse(self.controller.failed)
 
     def test_embedded_nul_suffix_and_other_ready_prefixes_never_arm(self):
-        for raw in (b"REA\x00DY NEED_ZERO\n", b"READY NEED_ZERO\x00\n",
-                    b"debug READY NEED_ZERO\n", b"\xffREADY NEED_ZERO\n"):
+        ready = READY_LINE.encode()
+        for raw in (ready.replace(b"READY", b"REA\x00DY") + b"\n", ready + b"\x00\n",
+                    b"debug " + ready + b"\n", b"\xff" + ready + b"\n"):
             with self.subTest(raw=raw):
                 self.transport.output = bytearray(raw)
                 self.controller = QuadrantController(self.transport, lambda: self.now)
                 with self.assertLogs("quadrant_control", level="WARNING"):
                     self.controller.poll()
                 self.controller.zero()
-                self.controller.jog(40)
+                self.controller.jog(JOG_PULSES)
                 self.assertFalse(self.controller.ready)
                 self.assertFalse(self.controller.calibrated)
                 self.assertEqual(self.transport.commands, [])
 
     def test_nul_prefixed_ready_after_handshake_still_disarms(self):
         self.zero()
-        self.transport.output.extend(b"\x00READY NEED_ZERO\r\n")
+        self.transport.output.extend(b"\x00" + READY_LINE.encode() + b"\r\n")
         with self.assertLogs("quadrant_control", level="ERROR"):
             self.controller.poll()
         self.assertTrue(self.controller.failed)

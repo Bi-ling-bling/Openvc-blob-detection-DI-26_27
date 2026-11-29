@@ -1,5 +1,5 @@
 // Standalone Mega 2560 + TB6600 test. Install AccelStepper via Library Manager.
-// Starts automatically: one full turn, repeated in the SAME direction.
+// Starts automatically: one full OUTPUT turn, repeated in the SAME direction.
 // Serial Monitor at 115200 baud: s = stop and hold; r = restart.
 // Upload quadrant_positioner.ino again before using the flower reader.
 #include <AccelStepper.h>
@@ -8,6 +8,8 @@ const int STEP_PIN = 2;
 const int DIR_PIN = 3;
 const int ENA_PIN = 4;
 const int STEPS_PER_REV = 3200;
+const long GEAR_REDUCTION = 33L;  // 33 motor turns = one output turn.
+const long OUTPUT_STEPS_PER_REV = STEPS_PER_REV * GEAR_REDUCTION;
 const int TEST_DIR_LEVEL = HIGH;
 const float MAX_SPEED = 600.0;     // Pulses/second; about 11.25 rpm at full speed.
 const float ACCELERATION = 300.0;  // Pulses/second squared.
@@ -32,7 +34,7 @@ bool running = true;
 void startTurn() {
   // Called while stationary. Bound the coordinate so it cannot overflow.
   motor.setCurrentPosition(0);
-  motor.moveTo(STEPS_PER_REV);
+  motor.moveTo(OUTPUT_STEPS_PER_REV);
 }
 
 void setup() {
@@ -45,7 +47,8 @@ void setup() {
   motor.setMaxSpeed(MAX_SPEED);
   motor.setAcceleration(ACCELERATION);
   Serial.begin(115200);
-  Serial.println(F("ONE DIRECTION TEST: automatically repeating 3200-pulse turns."));
+  Serial.print(F("ONE DIRECTION TEST: 33:1 reduction, pulses per OUTPUT turn = "));
+  Serial.println(OUTPUT_STEPS_PER_REV);
   Serial.println(F("s = immediate stop/hold; r = restart. ENABLE stays LOW."));
   startTurn();
 }
@@ -60,7 +63,7 @@ void loop() {
     } else if ((command == 'r' || command == 'R') && !running) {
       startTurn();
       running = true;
-      Serial.println(F("RUNNING: same direction, 3200 pulses per turn."));
+      Serial.println(F("RUNNING: same direction, 105600 pulses per output turn."));
     }
   }
   if (!running) return;

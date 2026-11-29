@@ -2,7 +2,7 @@
 import os
 import unittest
 
-from quadrant_control import QuadrantController
+from quadrant_control import QuadrantController, READY_LINE, JOG_PULSES
 
 try:
     import serial
@@ -16,7 +16,7 @@ class SerialTerminalTests(unittest.TestCase):
         self.master, self.slave = os.openpty()
         self.port = serial.Serial(os.ttyname(self.slave), 115200, timeout=0, write_timeout=0)
         self.controller = QuadrantController(self.port)
-        os.write(self.master, b"READY NEED_ZERO\n")
+        os.write(self.master, (READY_LINE + "\n").encode())
         self.controller.poll()
 
     def tearDown(self):
@@ -37,7 +37,7 @@ class SerialTerminalTests(unittest.TestCase):
         os.write(self.master, b"ACK 2\n")
         self.controller.poll()
         self.assertNotEqual(self.controller.reached, 4)
-        os.write(self.master, b"DONE 2 Q 4 POS 2400\n")
+        os.write(self.master, b"DONE 2 Q 4 POS 79200\n")
         self.controller.poll()
         self.assertEqual(self.controller.reached, 4)
 
@@ -55,11 +55,11 @@ class SerialTerminalTests(unittest.TestCase):
             self.controller.poll()
         self.assertFalse(self.controller.ready)
         self.assertFalse(self.controller.failed)
-        os.write(self.master, b"READY NEED_ZERO\r\n")
+        os.write(self.master, (READY_LINE + "\r\n").encode())
         self.controller.poll()
-        self.controller.jog(40)
-        self.assertEqual(os.read(self.master, 128), b"JOG 1 40\n")
-        os.write(self.master, b"ACK 1\r\nDONE 1 JOG POS 40\r\n")
+        self.controller.jog(JOG_PULSES)
+        self.assertEqual(os.read(self.master, 128), b"JOG 1 1320\n")
+        os.write(self.master, b"ACK 1\r\nDONE 1 JOG POS 1320\r\n")
         self.controller.poll()
         self.assertIsNone(self.controller.pending)
         self.assertFalse(self.controller.failed)
@@ -70,13 +70,13 @@ class SerialTerminalTests(unittest.TestCase):
         os.write(self.master, b"\x00")
         self.controller.poll()
         self.assertFalse(self.controller.ready)
-        os.write(self.master, b"\x00READY NEED_ZERO\r\n")
+        os.write(self.master, b"\x00" + READY_LINE.encode() + b"\r\n")
         self.controller.poll()
         self.assertTrue(self.controller.ready)
         self.assertFalse(self.controller.calibrated)
-        self.controller.jog(40)
-        self.assertEqual(os.read(self.master, 128), b"JOG 1 40\n")
-        os.write(self.master, b"ACK 1\r\nDONE 1 JOG POS 40\r\n")
+        self.controller.jog(JOG_PULSES)
+        self.assertEqual(os.read(self.master, 128), b"JOG 1 1320\n")
+        os.write(self.master, b"ACK 1\r\nDONE 1 JOG POS 1320\r\n")
         self.controller.poll()
         self.assertIsNone(self.controller.pending)
         self.assertFalse(self.controller.failed)

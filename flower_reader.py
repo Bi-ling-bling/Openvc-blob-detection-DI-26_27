@@ -18,7 +18,7 @@ import sys
 import cv2
 import numpy as np
 
-from quadrant_control import open_controller, quadrant_for_bits
+from quadrant_control import GEAR_REDUCTION, JOG_PULSES, STEPS_PER_QUADRANT, open_controller, quadrant_for_bits
 
 
 # Approved physical layout, measured in millimetres.
@@ -457,7 +457,7 @@ def main() -> int:
             capture.release()
             print(f"Cannot open motor connection: {exc}", file=sys.stderr)
             return 1
-        print("Motor controls: [ / ] = jog -/+40 pulses before zero, z = set Q1 zero, s = STOP")
+        print(f"{GEAR_REDUCTION}:1 output: {STEPS_PER_QUADRANT} pulses/90 deg. [ / ] = jog -/+{JOG_PULSES} pulses (4.5 output deg), z = Q1 zero, s = STOP")
     last_reset = 0
 
     try:
@@ -559,7 +559,7 @@ def main() -> int:
                     motor.zero()
                     history.clear()
                 elif key in (ord("["), ord("]")):
-                    motor.jog(-40 if key == ord("[") else 40)
+                    motor.jog(-JOG_PULSES if key == ord("[") else JOG_PULSES)
 
             if any(
                 cv2.getWindowProperty(

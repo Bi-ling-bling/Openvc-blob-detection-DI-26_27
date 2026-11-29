@@ -8,10 +8,27 @@ import math
 import time
 
 STEPS_PER_REV = 3200
-STEPS_PER_QUADRANT = 800
+GEAR_REDUCTION = 33  # Motor revolutions per output revolution.
+OUTPUT_STEPS_PER_REV = STEPS_PER_REV * GEAR_REDUCTION
+STEPS_PER_QUADRANT = OUTPUT_STEPS_PER_REV // 4
+JOG_PULSES = 40 * GEAR_REDUCTION  # 4.5 output degrees.
 MAX_SPEED = 600.0
 ACCELERATION = 300.0
+READY_LINE = f"READY NEED_ZERO GEAR {GEAR_REDUCTION} OUTPUT_STEPS {OUTPUT_STEPS_PER_REV}"
 LOGGER = logging.getLogger(__name__)
+
+
+def motion_duration(pulses: int) -> float:
+    """Ideal accelerated motor travel time, in seconds, at the tested speed."""
+    distance = abs(pulses)
+    ramp_distance = MAX_SPEED ** 2 / ACCELERATION
+    return (2 * math.sqrt(distance / ACCELERATION) if distance < ramp_distance
+            else distance / MAX_SPEED + MAX_SPEED / ACCELERATION)
+
+
+# Worst shortest path is half an output turn. Allow timing overhead, while
+# still requiring ACK in 2 seconds and live heartbeat replies every 3 seconds.
+MOVE_TIMEOUT = max(20, math.ceil(1.25 * motion_duration(OUTPUT_STEPS_PER_REV // 2) + 5))
 
 
 def quadrant_for_bits(bits: str) -> int:
@@ -24,8 +41,8 @@ def quadrant_for_bits(bits: str) -> int:
 def shortest_delta(position: int, quadrant: int) -> int:
     if quadrant not in (1, 2, 3, 4):
         raise ValueError("Quadrant must be 1..4")
-    delta = ((quadrant - 1) * STEPS_PER_QUADRANT - position) % STEPS_PER_REV
-    return delta - STEPS_PER_REV if delta > STEPS_PER_REV // 2 else delta
+    delta = ((quadrant - 1) * STEPS_PER_QUADRANT - position) % OUTPUT_STEPS_PER_REV
+    return delta - OUTPUT_STEPS_PER_REV if delta > OUTPUT_STEPS_PER_REV // 2 else delta
 
 
 @dataclass
@@ -100,7 +117,7 @@ class QuadrantController:
 
     def jog(self, pulses: int):
         if (self.ready and not self.failed and not self.calibrated
-                and self.pending is None and pulses in (-40, 40)):
+                and self.pending is None and pulses in (-JOG_PULSES, JOG_PULSES)):
             try:
                 self._command("JOG", pulses)
             except (OSError, ValueError) as exc:
@@ -142,10 +159,10 @@ class QuadrantController:
         # sanitize ACK/DONE replies or accept other prefixes as valid READY.
         if not self.ready:
             startup_line = raw.strip().lstrip(b"\x00")
-            if startup_line != b"READY NEED_ZERO":
+            if startup_line != READY_LINE.encode("ascii"):
                 sample = repr(raw[:160])
                 self._startup_samples.append(sample)
-                LOGGER.warning("Waiting for READY NEED_ZERO; ignored startup line: %s", sample)
+                LOGGER.warning("Waiting for %s; ignored startup line: %s", READY_LINE, sample)
                 return
             if startup_line != raw.strip():
                 LOGGER.info("Discarded leading startup NUL bytes before READY NEED_ZERO")
@@ -159,7 +176,7 @@ class QuadrantController:
     def _receive(self, line: str):
         self._last_reply = self.clock()
         fields = line.split()
-        if fields == ["READY", "NEED_ZERO"]:
+        if line == READY_LINE:
             self.reset_count += 1
             self.ready = True
             self.calibrated = False
@@ -167,7 +184,7 @@ class QuadrantController:
             self.bits = None
             self.reached = None
             self._startup_samples.clear()
-            self.message = "Align Q1 zero with [ / ]; press z to calibrate"
+            self.message = f"{GEAR_REDUCTION}:1 gear; align Q1 with [ / ]; press z to calibrate"
             return
         if fields == ["PONG"]:
             return
@@ -193,7 +210,7 @@ class QuadrantController:
             raise ValueError("DONE received without ACK")
         if pending.command == "Q":
             q = pending.argument
-            expected = ["DONE", str(token), "Q", str(q), "POS", str((q - 1) * 800)]
+            expected = ["DONE", str(token), "Q", str(q), "POS", str((q - 1) * STEPS_PER_QUADRANT)]
             if fields != expected:
                 raise ValueError(f"Unexpected target completion: {line}")
             self.reached = q
@@ -237,9 +254,9 @@ class QuadrantController:
                     if self._buffer:
                         samples += f"; partial line: {bytes(self._buffer[:160])!r}"
                     raise OSError(
-                        "No READY NEED_ZERO from Arduino at 115200 baud. "
+                        f"No matching {READY_LINE} from Arduino at 115200 baud. "
                         "Upload quadrant_positioner.ino to the Mega, close Serial Monitor, "
-                        f"check the USB port, then restart. Recent startup data: {samples}"
+                        f"check the USB port and 33:1 gear setting, then restart. Recent startup data: {samples}"
                     )
                 return
             if now - self._heartbeat >= 0.5:
@@ -248,7 +265,8 @@ class QuadrantController:
             if now - self._last_reply > 3:
                 raise OSError("Arduino heartbeat lost")
             if self.pending is not None:
-                limit = 20 if self.pending.acknowledged else 2
+                limit = ((MOVE_TIMEOUT if self.pending.command == "Q" else 20)
+                         if self.pending.acknowledged else 2)
                 if now - self.pending.sent > limit:
                     raise OSError("Command acknowledgment/completion timed out")
             elif self.calibrated and self.bits is not None:
@@ -268,7 +286,7 @@ class SimulatedTransport:
 
     def __init__(self, clock=time.monotonic):
         self.clock = clock
-        self.output = bytearray(b"READY NEED_ZERO\n")
+        self.output = bytearray((READY_LINE + "\n").encode("ascii"))
         self.calibrated = False
         self.position = 0
         self.motion = None
@@ -302,12 +320,9 @@ class SimulatedTransport:
         elif command in ("Q", "JOG"):
             argument = int(fields[2])
             delta = shortest_delta(self.position, argument) if command == "Q" else argument
-            target = (self.position + delta) % 3200
+            target = (self.position + delta) % OUTPUT_STEPS_PER_REV
             self._emit(f"ACK {token}")
-            distance = abs(delta)
-            ramp_distance = MAX_SPEED ** 2 / ACCELERATION
-            duration = (2 * math.sqrt(distance / ACCELERATION) if distance < ramp_distance
-                        else distance / MAX_SPEED + MAX_SPEED / ACCELERATION)
+            duration = motion_duration(delta)
             reply = (f"DONE {token} Q {argument} POS {target}" if command == "Q"
                      else f"DONE {token} JOG POS {target}")
             self.motion = (self.clock() + duration, target, reply)
@@ -364,7 +379,7 @@ def main():
         delta = shortest_delta(transport.position, q)
         controller.observe(bits)
         controller.poll()
-        for _ in range(250):
+        for _ in range((MOVE_TIMEOUT + 1) * 10):
             now[0] += 0.1
             controller.poll()
             if controller.pending is None:

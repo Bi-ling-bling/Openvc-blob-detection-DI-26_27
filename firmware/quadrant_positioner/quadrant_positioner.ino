@@ -7,7 +7,7 @@
 const int STEP_PIN = 2;
 const int DIR_PIN = 3;
 const int ENA_PIN = 4;
-const int STEPS_PER_REV = 3200;
+// Motor steps, 33:1 reduction and output pulse counts are in positioning.h.
 const int POSITIVE_DIR_LEVEL = HIGH;  // Flip HIGH/LOW only if positive is reversed.
 const float MAX_SPEED = 600.0;        // pulses / second
 const float ACCELERATION = 300.0;     // pulses / second squared
@@ -101,7 +101,7 @@ void handleLine(char *line) {
     error(id, F("BAD_COMMAND")); return;
   }
   if ((quadrant && (argument < 1 || argument > 4))
-      || (jog && (argument == 0 || argument < -800 || argument > 800))) {
+      || (jog && (argument == 0 || argument < -STEPS_PER_QUADRANT || argument > STEPS_PER_QUADRANT))) {
     error(id, F("RANGE")); return;
   }
   lastContact = millis();
@@ -141,7 +141,11 @@ void setup() {
   motor.setAcceleration(ACCELERATION);
   Serial.begin(115200);
   lastContact = millis();
-  Serial.println(F("READY NEED_ZERO"));
+  // Host verifies the ratio before accepting zero, jog or target commands.
+  Serial.print(F("READY NEED_ZERO GEAR "));
+  Serial.print(GEAR_REDUCTION);
+  Serial.print(F(" OUTPUT_STEPS "));
+  Serial.println(OUTPUT_STEPS_PER_REV);
 }
 
 void loop() {
