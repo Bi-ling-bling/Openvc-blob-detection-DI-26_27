@@ -1,4 +1,4 @@
-# Quadrant serial protocol, version 2 (33:1 output gearing)
+# Quadrant serial protocol, version 2 (4:1 output gearing)
 
 USB serial, **115200 baud, 8N1**, ASCII lines ending in LF (`\n`). CR is ignored.
 Commands are case-sensitive. Maximum input is 47 characters before LF; longer
@@ -7,7 +7,7 @@ or nonprintable lines are discarded as a whole. Numbers are decimal. IDs are
 The client sends only one command at a time, except STOP can preempt any command.
 There is no automatic retry or persistent command-ID cache.
 
-Boot/reset always emits `READY NEED_ZERO GEAR 33 OUTPUT_STEPS 105600`.
+Boot/reset always emits `READY NEED_ZERO GEAR 4 OUTPUT_STEPS 12800`.
 The host requires this exact configured handshake before zero, jog or target
 commands. The old `READY NEED_ZERO` handshake and mismatched gear settings do
 not arm the client; update Python and re-upload the Arduino sketch together.
@@ -20,7 +20,7 @@ zero, or target commands. Its six-second boot timeout still applies. After READY
 malformed replies cause a link fault. Use `--serial-debug` on `flower_reader.py`
 to show full RX/TX data in the terminal; faults always log their complete reason.
 Only leading NUL padding (`\x00`) on the initial READY line is removed before
-matching it. Thus `\x00\x00READY NEED_ZERO GEAR 33 OUTPUT_STEPS 105600\r\n` is accepted, even across separate
+matching it. Thus `\x00\x00READY NEED_ZERO GEAR 4 OUTPUT_STEPS 12800\r\n` is accepted, even across separate
 USB reads. Embedded/trailing NULs and arbitrary text prefixes are not accepted;
 after the initial handshake no NUL stripping is performed on any reply.
 
@@ -28,8 +28,8 @@ after the initial handshake no NUL stripping is performed on any reply.
 |---|---|---|
 | `PING` | `PONG` | Link heartbeat; no movement. |
 | `ZERO id` | `ACK id`, then `DONE id ZERO POS 0` | While idle, declare current physical position Q1/zero; no pulses. |
-| `JOG id pulses` | `ACK id`, then `DONE id JOG POS p` | Before calibration only; nonzero −26400..26400 motor pulses relative motion, with acceleration. GUI uses ±1320 (4.5 output degrees). Jog completion does not calibrate. |
-| `Q id q` | `ACK id`, then `DONE id Q q POS p` | After calibration only; q=1..4; shortest path to p=0/26400/52800/79200. |
+| `JOG id pulses` | `ACK id`, then `DONE id JOG POS p` | Before calibration only; nonzero −3200..3200 motor pulses relative motion, with acceleration. GUI uses ±160 (4.5 output degrees). Jog completion does not calibrate. |
+| `Q id q` | `ACK id`, then `DONE id Q q POS p` | After calibration only; q=1..4; shortest path to p=0/3200/6400/9600. |
 | `STOP id` | `ACK id`, then `DONE id STOP NEED_ZERO` | Immediate pulse stop, even during motion; retains ENABLE LOW, cancels prior command, invalidates zero. |
 
 ACK means accepted; DONE means the requested pulse movement finished. If already
@@ -40,7 +40,7 @@ the Arduino. Additional Q/ZERO/JOG commands during motion return `ERR id BUSY`.
 Typical exchange (each displayed line ends in LF):
 
 ```text
-Arduino -> READY NEED_ZERO GEAR 33 OUTPUT_STEPS 105600
+Arduino -> READY NEED_ZERO GEAR 4 OUTPUT_STEPS 12800
 Host    -> ZERO 1
 Arduino -> ACK 1
 Arduino -> DONE 1 ZERO POS 0
@@ -48,25 +48,25 @@ Host    -> Q 2 4
 Arduino -> ACK 2
 Host    -> PING
 Arduino -> PONG
-Arduino -> DONE 2 Q 4 POS 79200
+Arduino -> DONE 2 Q 4 POS 9600
 ```
 
-That Q1 → Q4 move emits **26400 pulses in the negative direction**, not 79200
+That Q1 → Q4 move emits **3200 pulses in the negative direction**, not 9600
 positive pulses. Normal positioning accelerates/decelerates; an exact half turn
-chooses the positive direction. Position is normalized to 0..105599 on completion,
+chooses the positive direction. Position is normalized to 0..12799 on completion,
 including jogs, but a jog coordinate is never considered a calibrated position.
 `POS` is the software pulse count, not a sensor/encoder measurement.
-The driver stays at 3200 pulses per motor revolution. With 33 motor turns per
-output turn, the output requires 105600 pulses/revolution and 26400 pulses/90°.
-Motor speed/acceleration remain 600 pulses/s and 300 pulses/s²: approximately
-46 seconds per output quarter turn and 90 seconds per half turn.
+The driver stays at 3200 pulses per motor revolution. With 4 motor turns per
+output turn, the output requires 12800 pulses/revolution and 3200 pulses/90°.
+Motor speed/acceleration remain 4000 pulses/s and 6400 pulses/s²: approximately
+1.43 seconds per output quarter turn and 2.23 seconds per half turn.
 
 Rejected commands emit `ERR id reason`, without ACK or command-induced movement:
 
 | Reason | Meaning |
 |---|---|
 | `BAD_COMMAND` | Unknown command, invalid ID, invalid number, or wrong argument count. |
-| `RANGE` | Quadrant outside 1..4 or jog outside allowed nonzero ±26400 pulses. |
+| `RANGE` | Quadrant outside 1..4 or jog outside allowed nonzero ±3200 pulses. |
 | `LINE_TOO_LONG` | Whole oversized/nonprintable line discarded (ID 0). |
 | `BUSY` | Motion active; only STOP/PING can interrupt/interact with it. |
 | `NEED_ZERO` | Absolute quadrant command before calibration. |
@@ -78,8 +78,8 @@ on timeout it immediately stops pulses, invalidates calibration, and emits
 `FAULT LINK_TIMEOUT NEED_ZERO`. It never resumes that movement automatically.
 
 Python waits up to 6 seconds for the matching boot handshake and 2 seconds for
-a command ACK. After ACK, Q completion has a 118-second limit from transmission,
-derived from the longest shortest-path move (90 seconds) plus timing margin.
+a command ACK. After ACK, Q completion has a 20-second limit from transmission,
+derived from the longest shortest-path move (2.23 seconds) plus timing margin.
 Other commands retain the 20-second completion limit. Live heartbeat replies
 are required throughout; extending the motion limit does not relax link checks. A silent
 Arduino for more than 3 seconds also faults the client. Each timeout, serial

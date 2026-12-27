@@ -8,11 +8,11 @@ const int STEP_PIN = 2;
 const int DIR_PIN = 3;
 const int ENA_PIN = 4;
 const int STEPS_PER_REV = 3200;
-const long GEAR_REDUCTION = 33L;  // 33 motor turns = one output turn.
+const long GEAR_REDUCTION = 4L;  // 4 motor turns = one output turn.
 const long OUTPUT_STEPS_PER_REV = STEPS_PER_REV * GEAR_REDUCTION;
 const int TEST_DIR_LEVEL = HIGH;
-const float MAX_SPEED = 600.0;     // Pulses/second; about 11.25 rpm at full speed.
-const float ACCELERATION = 300.0;  // Pulses/second squared.
+const float MAX_SPEED = 4000.0;     // Pulses/second; about 75 rpm at full speed.
+const float ACCELERATION = 6400.0;  // Pulses/second squared.
 
 // Reuse the tested quadrant firmware's direction setup and pulse timing.
 class TB6600Stepper : public AccelStepper {
@@ -47,7 +47,7 @@ void setup() {
   motor.setMaxSpeed(MAX_SPEED);
   motor.setAcceleration(ACCELERATION);
   Serial.begin(115200);
-  Serial.print(F("ONE DIRECTION TEST: 33:1 reduction, pulses per OUTPUT turn = "));
+  Serial.print(F("ONE DIRECTION TEST: 4:1 reduction, pulses per OUTPUT turn = "));
   Serial.println(OUTPUT_STEPS_PER_REV);
   Serial.println(F("s = immediate stop/hold; r = restart. ENABLE stays LOW."));
   startTurn();
@@ -63,7 +63,7 @@ void loop() {
     } else if ((command == 'r' || command == 'R') && !running) {
       startTurn();
       running = true;
-      Serial.println(F("RUNNING: same direction, 105600 pulses per output turn."));
+      Serial.println(F("RUNNING: same direction, 12800 pulses per output turn."));
     }
   }
   if (!running) return;

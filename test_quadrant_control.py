@@ -44,32 +44,32 @@ class ControllerTests(unittest.TestCase):
         for position in range(-2 * OUTPUT_STEPS_PER_REV, 2 * OUTPUT_STEPS_PER_REV + 1, JOG_PULSES):
             for q in range(1, 5):
                 delta = shortest_delta(position, q)
-                self.assertLessEqual(abs(delta), 52800)
-                self.assertEqual((position + delta) % 105600, (q - 1) * 26400)
-        self.assertEqual(shortest_delta(0, 4), -26400)
-        self.assertEqual(shortest_delta(79200, 1), 26400)
-        self.assertEqual(shortest_delta(0, 3), 52800)
+                self.assertLessEqual(abs(delta), 6400)
+                self.assertEqual((position + delta) % 12800, (q - 1) * 3200)
+        self.assertEqual(shortest_delta(0, 4), -3200)
+        self.assertEqual(shortest_delta(9600, 1), 3200)
+        self.assertEqual(shortest_delta(0, 3), 6400)
 
-    def test_33_to_1_output_counts_and_travel_times(self):
+    def test_4_to_1_output_counts_and_travel_times(self):
         self.assertEqual(STEPS_PER_REV, 3200)
-        self.assertEqual(GEAR_REDUCTION, 33)
-        self.assertEqual(OUTPUT_STEPS_PER_REV, 105600)
-        self.assertEqual(STEPS_PER_QUADRANT, 26400)
-        self.assertEqual(JOG_PULSES, 1320)
-        self.assertAlmostEqual(motion_duration(26400), 46)
-        self.assertAlmostEqual(motion_duration(52800), 90)
-        self.assertGreater(MOVE_TIMEOUT, 90)
+        self.assertEqual(GEAR_REDUCTION, 4)
+        self.assertEqual(OUTPUT_STEPS_PER_REV, 12800)
+        self.assertEqual(STEPS_PER_QUADRANT, 3200)
+        self.assertEqual(JOG_PULSES, 160)
+        self.assertAlmostEqual(motion_duration(3200), 1.425)
+        self.assertAlmostEqual(motion_duration(6400), 2.225)
+        self.assertGreater(MOVE_TIMEOUT, motion_duration(6400))
 
-    def test_geared_move_remains_active_past_old_timeout_then_completes(self):
+    def test_geared_move_remains_active_midway_then_completes(self):
         self.zero()
         self.controller.observe("1010")
         self.controller.poll()
-        self.advance(25)
+        self.advance(1)
         self.assertIsNotNone(self.controller.pending)
         self.assertFalse(self.controller.failed)
-        self.advance(70)
+        self.advance(4)
         self.assertEqual(self.controller.reached, 3)
-        self.assertEqual(self.transport.position, 52800)
+        self.assertEqual(self.transport.position, 6400)
         self.assertFalse(self.controller.failed)
 
     def test_old_or_mismatched_gear_firmware_never_arms(self):
@@ -87,7 +87,7 @@ class ControllerTests(unittest.TestCase):
                 with self.assertLogs("quadrant_control", level="ERROR"):
                     self.advance(6.5)
                 self.assertTrue(self.controller.failed)
-                self.assertIn("GEAR 33", self.controller.fault_reason)
+                self.assertIn("GEAR 4", self.controller.fault_reason)
 
     def test_no_motion_without_zero(self):
         self.controller.observe("1111")

@@ -8,18 +8,18 @@ import math
 import time
 
 STEPS_PER_REV = 3200
-GEAR_REDUCTION = 33  # Motor revolutions per output revolution.
+GEAR_REDUCTION = 4  # Motor revolutions per output revolution.
 OUTPUT_STEPS_PER_REV = STEPS_PER_REV * GEAR_REDUCTION
 STEPS_PER_QUADRANT = OUTPUT_STEPS_PER_REV // 4
 JOG_PULSES = 40 * GEAR_REDUCTION  # 4.5 output degrees.
-MAX_SPEED = 600.0
-ACCELERATION = 300.0
+MAX_SPEED = 4000.0
+ACCELERATION = 6400.0
 READY_LINE = f"READY NEED_ZERO GEAR {GEAR_REDUCTION} OUTPUT_STEPS {OUTPUT_STEPS_PER_REV}"
 LOGGER = logging.getLogger(__name__)
 
 
 def motion_duration(pulses: int) -> float:
-    """Ideal accelerated motor travel time, in seconds, at the tested speed."""
+    """Ideal accelerated motor travel time, in seconds, at the configured speed."""
     distance = abs(pulses)
     ramp_distance = MAX_SPEED ** 2 / ACCELERATION
     return (2 * math.sqrt(distance / ACCELERATION) if distance < ramp_distance
@@ -256,7 +256,7 @@ class QuadrantController:
                     raise OSError(
                         f"No matching {READY_LINE} from Arduino at 115200 baud. "
                         "Upload quadrant_positioner.ino to the Mega, close Serial Monitor, "
-                        f"check the USB port and 33:1 gear setting, then restart. Recent startup data: {samples}"
+                        f"check the USB port and 4:1 gear setting, then restart. Recent startup data: {samples}"
                     )
                 return
             if now - self._heartbeat >= 0.5:
