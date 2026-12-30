@@ -14,7 +14,7 @@ STEPS_PER_QUADRANT = OUTPUT_STEPS_PER_REV // 4
 JOG_PULSES = 40 * GEAR_REDUCTION  # 4.5 output degrees.
 MAX_SPEED = 4000.0
 ACCELERATION = 6400.0
-READY_LINE = f"READY NEED_ZERO GEAR {GEAR_REDUCTION} OUTPUT_STEPS {OUTPUT_STEPS_PER_REV}"
+READY_LINE = f"READY NEED_ZERO GEAR {GEAR_REDUCTION} OUTPUT_STEPS {OUTPUT_STEPS_PER_REV} BINS"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -38,10 +38,25 @@ def quadrant_for_bits(bits: str) -> int:
     return int(bits[:2], 2) + 1
 
 
-def shortest_delta(position: int, quadrant: int) -> int:
+BIN_NAMES = ("upper left", "upper right", "lower right", "lower left")
+DEFAULT_ANGLES = (0, 72, 180, 261)
+
+
+def bin_positions(angles=DEFAULT_ANGLES, reverse=False):
+    """Clockwise degrees from the manually aligned upper-left bin."""
+    if (len(angles) != 4 or angles[0] != 0 or
+            not 0 < angles[1] < angles[2] < angles[3] < 360):
+        raise ValueError("Use 0 followed by three increasing angles below 360")
+    positions = tuple(round(a * OUTPUT_STEPS_PER_REV / 360) for a in angles)
+    if len(set(positions)) < 4 or positions[-1] >= OUTPUT_STEPS_PER_REV:
+        raise ValueError("Bin positions must differ by at least one motor pulse")
+    return tuple((-p if reverse else p) % OUTPUT_STEPS_PER_REV for p in positions)
+
+
+def shortest_delta(position: int, quadrant: int, positions=bin_positions()) -> int:
     if quadrant not in (1, 2, 3, 4):
         raise ValueError("Quadrant must be 1..4")
-    delta = ((quadrant - 1) * STEPS_PER_QUADRANT - position) % OUTPUT_STEPS_PER_REV
+    delta = (positions[quadrant - 1] - position) % OUTPUT_STEPS_PER_REV
     return delta - OUTPUT_STEPS_PER_REV if delta > OUTPUT_STEPS_PER_REV // 2 else delta
 
 
@@ -61,7 +76,8 @@ class QuadrantController:
     retries, reconnects, or restoration of calibration after resets/faults.
     """
 
-    def __init__(self, transport, clock=time.monotonic):
+    def __init__(self, transport, clock=time.monotonic, *, positions=bin_positions()):
+        self.positions = positions
         self.transport = transport
         self.clock = clock
         self.ready = False
@@ -101,6 +117,8 @@ class QuadrantController:
         line = f"{command} {self._token}"
         if argument is not None:
             line += f" {argument}"
+        if command == "Q":
+            line += f" {self.positions[argument - 1]}"
         self._write(line)
         self.message = f"Waiting: {command}" + (f" {argument}" if argument is not None else "")
 
@@ -210,11 +228,11 @@ class QuadrantController:
             raise ValueError("DONE received without ACK")
         if pending.command == "Q":
             q = pending.argument
-            expected = ["DONE", str(token), "Q", str(q), "POS", str((q - 1) * STEPS_PER_QUADRANT)]
+            expected = ["DONE", str(token), "Q", str(q), "POS", str(self.positions[q - 1])]
             if fields != expected:
                 raise ValueError(f"Unexpected target completion: {line}")
             self.reached = q
-            self.message = f"Holding Q{q} at {(q - 1) * 90} deg"
+            self.message = f"Holding Q{q} ({BIN_NAMES[q - 1]})"
         elif pending.command == "ZERO":
             if fields != ["DONE", str(token), "ZERO", "POS", "0"]:
                 raise ValueError(line)
@@ -319,7 +337,11 @@ class SimulatedTransport:
             self._emit(f"ERR {token} NEED_ZERO")
         elif command in ("Q", "JOG"):
             argument = int(fields[2])
-            delta = shortest_delta(self.position, argument) if command == "Q" else argument
+            delta = argument
+            if command == "Q":
+                delta = (int(fields[3]) - self.position) % OUTPUT_STEPS_PER_REV
+                if delta > OUTPUT_STEPS_PER_REV // 2:
+                    delta -= OUTPUT_STEPS_PER_REV
             target = (self.position + delta) % OUTPUT_STEPS_PER_REV
             self._emit(f"ACK {token}")
             duration = motion_duration(delta)
@@ -343,15 +365,15 @@ class SimulatedTransport:
         self.motion = None
 
 
-def open_controller(port: str | None = None, dry_run=False):
+def open_controller(port: str | None = None, dry_run=False, *, positions=bin_positions()):
     if dry_run:
-        return QuadrantController(SimulatedTransport())
+        return QuadrantController(SimulatedTransport(), positions=positions)
     # Keep detection-only and dry-run usable without pyserial installed.
     try:
         import serial
     except ImportError as exc:
         raise RuntimeError("Install pyserial in your venv: python -m pip install pyserial") from exc
-    return QuadrantController(serial.Serial(port, 115200, timeout=0, write_timeout=0))
+    return QuadrantController(serial.Serial(port, 115200, timeout=0, write_timeout=0), positions=positions)
 
 
 def main():

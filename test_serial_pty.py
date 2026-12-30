@@ -33,11 +33,11 @@ class SerialTerminalTests(unittest.TestCase):
         self.assertTrue(self.controller.calibrated)
         self.controller.observe("1111")
         self.controller.poll()
-        self.assertEqual(os.read(self.master, 128), b"Q 2 4\n")
+        self.assertEqual(os.read(self.master, 128), b"Q 2 4 9280\n")
         os.write(self.master, b"ACK 2\n")
         self.controller.poll()
         self.assertNotEqual(self.controller.reached, 4)
-        os.write(self.master, b"DONE 2 Q 4 POS 9600\n")
+        os.write(self.master, b"DONE 2 Q 4 POS 9280\n")
         self.controller.poll()
         self.assertEqual(self.controller.reached, 4)
 

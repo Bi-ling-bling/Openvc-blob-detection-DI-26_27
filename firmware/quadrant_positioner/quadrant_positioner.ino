@@ -85,8 +85,9 @@ void handleLine(char *line) {
   char *command = strtok_r(line, " ", &context);
   char *idText = strtok_r(NULL, " ", &context);
   char *argumentText = strtok_r(NULL, " ", &context);
+  char *targetText = strtok_r(NULL, " ", &context);
   char *extra = strtok_r(NULL, " ", &context);
-  long parsedId = 0, argument = 0;
+  long parsedId = 0, argument = 0, target = 0;
   if (!command || !parseNumber(idText, parsedId) || parsedId < 1 || parsedId > 999999) {
     error(0, F("BAD_COMMAND")); return;
   }
@@ -95,12 +96,14 @@ void handleLine(char *line) {
   bool jog = strcmp(command, "JOG") == 0;
   bool zero = strcmp(command, "ZERO") == 0;
   bool stop = strcmp(command, "STOP") == 0;
-  if (extra || !(quadrant || jog || zero || stop)
+  if (extra || (quadrant ? !parseNumber(targetText, target) : targetText != NULL)
+      || !(quadrant || jog || zero || stop)
       || ((quadrant || jog) && !parseNumber(argumentText, argument))
       || ((zero || stop) && argumentText)) {
     error(id, F("BAD_COMMAND")); return;
   }
-  if ((quadrant && (argument < 1 || argument > 4))
+  if ((quadrant && (argument < 1 || argument > 4 || target < 0
+                    || target >= OUTPUT_STEPS_PER_REV || ((argument == 1) != (target == 0))))
       || (jog && (argument == 0 || argument < -STEPS_PER_QUADRANT || argument > STEPS_PER_QUADRANT))) {
     error(id, F("RANGE")); return;
   }
@@ -124,7 +127,7 @@ void handleLine(char *line) {
   jogging = jog;
   activeId = id;
   activeQuadrant = (int)argument;
-  long delta = jog ? argument : shortestDelta(motor.currentPosition(), (int)argument);
+  long delta = jog ? argument : shortestDelta(motor.currentPosition(), target);
   motor.moveTo(motor.currentPosition() + delta);
   moving = true;
   ack(id);
@@ -145,7 +148,8 @@ void setup() {
   Serial.print(F("READY NEED_ZERO GEAR "));
   Serial.print(GEAR_REDUCTION);
   Serial.print(F(" OUTPUT_STEPS "));
-  Serial.println(OUTPUT_STEPS_PER_REV);
+  Serial.print(OUTPUT_STEPS_PER_REV);
+  Serial.println(F(" BINS"));
 }
 
 void loop() {

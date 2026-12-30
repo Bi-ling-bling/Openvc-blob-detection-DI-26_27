@@ -1,22 +1,43 @@
 # Four-dot flower reader and quadrant positioning
 
-The existing 100 × 60 mm matte cards still work. The reader's border detection,
-perspective correction, orientation marker, dot checks, left-to-right bit order,
-and five-consecutive-frame confirmation are preserved. The installed gearbox
-is a **4:1 reduction: 4 motor revolutions per output revolution**. Only the confirmed result
-is passed to the new motor controller. All four bits remain available for the
-flower ID (`int(bits, 2) + 1`); only the first two select the quadrant.
+## Four-bin setup
 
-| First two bits | Quadrant | Angle from manual zero | Position, pulses |
-|---|---|---|---|
-| 00 | 1 | 0° | 0 |
-| 01 | 2 | 90° | 3200 |
-| 10 | 3 | 180° | 6400 |
-| 11 | 4 | 270° | 9600 |
+Use the updated Python files and upload the matching Mega sketch together.
+This version uses the 4:1 reducer, 3200 input pulses per motor revolution and
+the existing speed and acceleration settings. Keep the original printed cards.
+The first two bits select the bin after five matching frames. All four still
+identify the flower.
+
+The angles are estimates from the photo, looking down at the bins with the
+laptop on the left. Zero is the center of the upper-left opening. The actual
+shaft center and camera perspective affect those angles.
+
+| First bits | Bin | Flowers | Clockwise angle | Default pulses |
+|---|---|---|---|---|
+| 00 | Q1 upper left | 1–4 | 0° | 0 |
+| 01 | Q2 upper right | 5–8 | 72° | 2560 |
+| 10 | Q3 lower right | 9–12 | 180° | 6400 |
+| 11 | Q4 lower left | 13–16 | 261° | 9280 |
+
+Clear cables and test empty first. Before zeroing, tap **]** to check direction.
+If the outlet moves counterclockwise seen from above, restart with
+`--reverse-bins`. The jog keys retain their original direction. Align Q1
+with **[** and **]**, then press **z**. Check all four centers with cards
+0000, 0100, 1000, 1100. Use **s** to stop and clear calibration.
+
+To tune positions, restart with clockwise degrees measured from Q1. For
+example, if Q2 lands 5° short clockwise, increase 72 to 77. Keep the angles
+in increasing order starting at zero and below 360. Repeat these options on
+each run or edit DEFAULT_ANGLES in quadrant_control.py. Re-zero after restarting.
+No new firmware upload is needed for angle changes.
+
+```bash
+python flower_reader.py --serial /dev/ttyACM0 --bin-angles 0 77 180 261
+```
 
 The Arduino tracks emitted pulses and picks the shortest move, at most 6400
 pulses. An exactly 180° move uses the positive direction consistently. For
-example, Q1 → Q4 is −3200 pulses and Q4 → Q1 is +3200 pulses. Each completed move
+example, Q1 → Q4 is −3520 pulses and Q4 → Q1 is +3520 pulses. Each completed move
 normalizes the coordinate to 0–12799. One output revolution is 12800 pulses;
 the driver still uses 3200 pulses per motor revolution. Repeated detections of the reached quadrant,
 including codes with different final two bits, cause no further movement.
@@ -100,7 +121,7 @@ starting Python: only one program should use the port.
 
 For this gearbox update, **update the Python files AND re-upload the new sketch**
 (including the updated `positioning.h`). Boot must report
-`READY NEED_ZERO GEAR 4 OUTPUT_STEPS 12800`. The scanner accepts only a matching
+`READY NEED_ZERO GEAR 4 OUTPUT_STEPS 12800 BINS`. The scanner accepts only a matching
 gear handshake; the old ungeared sketch and the standalone rotation test cannot
 enable scanner-controlled movement.
 
@@ -123,7 +144,7 @@ python quadrant_control.py
 python quadrant_control.py 1111 0011 1010 0101
 ```
 
-The second example reports −3200, +3200, +6400, and −3200 pulses, respectively.
+The second example reports −3520, +3520, +6400, and −3840 pulses, respectively.
 This is a protocol/position simulation, not evidence of mechanical accuracy.
 
 To use the same printed cards and webcam with a simulated motor:
@@ -159,25 +180,20 @@ Running `python flower_reader.py` without options retains detection-only use.
    `Zero calibrated; holding Q1`. Keep cards out of view during alignment;
    detections resume after five matching frames following `z`.
 4. Present `0011` (Flower 4): Q1, no move. Present `0101` (Flower 6): Q2,
-   +3200 pulses. Present `1010` (Flower 11): Q3, +3200 more. Present `1111`
-   (Flower 16): Q4, +3200 more. A normal 90° output move takes roughly 1.43 seconds.
+   +2560 pulses. Present `1010` (Flower 11): Q3, +3840 more. Present `1111`
+   (Flower 16): Q4, +2880 more. A normal 90° output move takes roughly 1.43 seconds.
    Wait for `Holding Qn` after every move.
 5. Keep the same card in view: the motor holds still. Switch `1111` to `1100`:
    it still holds Q4 because the quadrant bits are unchanged. Remove the card:
-   it holds the last target. Try Q4 → Q1 and Q1 → Q4: each takes one quarter
-   revolution, in opposite directions.
+   it holds the last target. Try Q4 → Q1 and Q1 → Q4: each travels 99°, in opposite directions.
 6. **s** sends software STOP immediately, cancels the current command, and
    invalidates calibration. Re-align Q1 and press **z** before proceeding.
    Jogging is available only before calibration; press `s` to re-enter alignment.
    **q**, Esc, closing a window, a camera failure, or Ctrl+C also sends a
    best-effort STOP on exit.
 
-Positive rotation initially means DIR HIGH. The previous motor test did not
-specify which physical direction this represents. Verify the positive jog and
-place Q2/Q3/Q4 in that direction. If your intended quadrant order runs the other
-way, change only `POSITIVE_DIR_LEVEL` from `HIGH` to `LOW` in the sketch and
-upload again, then recalibrate. Pins, wiring, and the 3200-pulse output spacing stay the
-same.
+Positive rotation uses DIR HIGH. Use `--reverse-bins` if **]** moves
+counterclockwise. Confirm the direction with the mechanism unloaded.
 
 STOP is an immediate pulse stop, so it can lose steps; it intentionally requires
 new calibration. It retains holding torque and is not a power-isolating hardware
@@ -203,7 +219,7 @@ python flower_reader.py --serial /dev/ttyACM0 --serial-debug
 
 Use your actual port. The terminal prints the complete received/transmitted
 serial bytes, including escaped nonprintable characters. Wait for
-`READY NEED_ZERO GEAR 4 OUTPUT_STEPS 12800` and the alignment prompt
+`READY NEED_ZERO GEAR 4 OUTPUT_STEPS 12800 BINS` and the alignment prompt
 before pressing `[` or `]`; keep
 cards out of view and do not press `z` until Q1 is physically aligned. A jog
 should produce `JOG id 160` (or −160), `ACK id`, and `DONE id JOG POS p` in the log.
@@ -222,6 +238,14 @@ USB reads. Embedded/trailing NULs and other prefixes are not accepted. Replies
 after the handshake are never cleaned this way and still fault on corruption.
 
 ## Existing cards
+
+For the miniature 12 mm labels, keep the complete black border and corner square
+visible. Aim for at least 150 pixels across the black rectangle, use diffuse
+lighting, and hold steady for five frames. The scanner uses the original camera
+resolution for decoding and measures each dot against nearby paper. If the
+corrected view shows an orange question mark, check focus or glare at that spot.
+Test the camera with `python flower_reader.py --dry-run` before using the motor.
+
 
 Continue using your current 100 × 60 mm matte cards: 2 mm black border inset
 3 mm; four 8 mm dots centered at x=20/40/60/80 mm, y=35 mm; a 6 mm square
@@ -242,14 +266,14 @@ cannot request a new target.
 python -m unittest discover -v
 ```
 
-The 35 Python tests cover the existing 16 cards in four orientations, the real
+The Python tests cover the existing 16 cards in four orientations, the real
 camera loop's five-consecutive-frame gate, all mappings and shortest paths,
 deduplication, ACK/DONE, calibration, STOP, resets, invalid results, timeouts,
 and disconnections. Four tests use real pyserial with Linux virtual serial ports
 (skipped when pyserial or POSIX PTYs are unavailable).
 Startup-noise recovery, old-firmware diagnosis, jog acknowledgments, and serial
 diagnostic logging are also covered; malformed replies after READY still disarm.
-The geared tests verify 3200-pulse quadrant spacing, motion within the
+The geared tests verify custom bin spacing, motion within the
 20-second timeout, final position validation, and refusal of mismatched firmware.
 
 For the native firmware tests, point `ACCELSTEPPER_SRC` to the installed
@@ -265,15 +289,12 @@ work/firmware_test
 These tests execute the actual sketch with the actual acceleration library and
 simulated Arduino I/O. They check all 16 transitions, pulse counts and direction,
 acceleration/deceleration, pulse timing, pin assignments/ENABLE LOW, invalid
-commands, STOP, and the link watchdog. The sketch was also compiled and linked
-for ATmega2560 using Arduino AVR core 1.8.7 and AVR GCC 14.2. Physical webcam,
-USB Mega, motor load, and vibration tests must be run on your laptop/hardware.
-Real OpenCV windows were also checked here using generated card video: simulated
-manual zero, Q4 completion, and STOP on exit all passed.
+commands, STOP, and the link watchdog. These simulations cannot verify the camera, motor load or physical alignment.
+Check the card preview and bin centers on the actual hardware.
 
 | File | Change |
 |---|---|
-| `flower_reader.py` | Optional serial/simulation integration, status overlay, and calibration/STOP keys. Detection functions and card generation are unchanged. |
+| `flower_reader.py` | Optional serial/simulation integration, status overlay, and calibration/STOP keys. Local contrast, full-resolution sampling and small-label support. |
 | `quadrant_control.py` | Nonblocking protocol client, mapping, timeout/fault handling, dry-run transport, camera-free demo. |
 | `firmware/quadrant_positioner/quadrant_positioner.ino` | Mega/TB6600 firmware, calibrated motion, acceleration, command parser, watchdog. |
 | `firmware/quadrant_positioner/positioning.h` | 4:1 motor/output pulse counts, bounded coordinates and shortest-path math. |

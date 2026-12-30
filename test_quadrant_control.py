@@ -3,7 +3,7 @@ import unittest
 from quadrant_control import (
     QuadrantController, SimulatedTransport, quadrant_for_bits, shortest_delta,
     STEPS_PER_REV, GEAR_REDUCTION, OUTPUT_STEPS_PER_REV, STEPS_PER_QUADRANT,
-    JOG_PULSES, MOVE_TIMEOUT, READY_LINE, motion_duration,
+    JOG_PULSES, MOVE_TIMEOUT, READY_LINE, motion_duration, bin_positions,
 )
 
 
@@ -31,6 +31,22 @@ class ControllerTests(unittest.TestCase):
         for code in range(16):
             self.assertEqual(quadrant_for_bits(f"{code:04b}"), code // 4 + 1)
 
+    def test_custom_bins(self):
+        for angles in [(1, 70, 175, 260), (0, 0, 180, 270), (0, 170, 120, 360)]:
+            with self.assertRaises(ValueError):
+                bin_positions(angles)
+        positions = bin_positions((0, 81, 180, 270), reverse=True)
+        self.assertEqual(positions, (0, 9920, 6400, 3200))
+        self.controller = QuadrantController(self.transport, lambda: self.now, positions=positions)
+        self.transport._emit(READY_LINE)
+        self.controller.poll()
+        self.zero()
+        self.controller.observe("0101")
+        self.controller.poll()
+        self.advance()
+        self.assertEqual(self.transport.position, 9920)
+        self.assertEqual(self.controller.reached, 2)
+
     def test_invalid_patterns(self):
         for bits in (None, "", "000", "00000", "10?0", " 001", 1010, "abcd"):
             with self.subTest(bits=bits):
@@ -45,9 +61,9 @@ class ControllerTests(unittest.TestCase):
             for q in range(1, 5):
                 delta = shortest_delta(position, q)
                 self.assertLessEqual(abs(delta), 6400)
-                self.assertEqual((position + delta) % 12800, (q - 1) * 3200)
-        self.assertEqual(shortest_delta(0, 4), -3200)
-        self.assertEqual(shortest_delta(9600, 1), 3200)
+                self.assertEqual((position + delta) % 12800, (0, 2560, 6400, 9280)[q - 1])
+        self.assertEqual(shortest_delta(0, 4), -3520)
+        self.assertEqual(shortest_delta(9280, 1), 3520)
         self.assertEqual(shortest_delta(0, 3), 6400)
 
     def test_4_to_1_output_counts_and_travel_times(self):
@@ -73,7 +89,7 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(self.controller.failed)
 
     def test_old_or_mismatched_gear_firmware_never_arms(self):
-        for line in ("READY NEED_ZERO", "READY NEED_ZERO GEAR 1 OUTPUT_STEPS 3200"):
+        for line in ("READY NEED_ZERO GEAR 4 OUTPUT_STEPS 12800", "READY NEED_ZERO", "READY NEED_ZERO GEAR 1 OUTPUT_STEPS 3200"):
             with self.subTest(line=line):
                 self.transport = SimulatedTransport(lambda: self.now)
                 self.transport.output = bytearray((line + "\n").encode())
@@ -101,7 +117,7 @@ class ControllerTests(unittest.TestCase):
             self.controller.poll()
             self.advance()
             self.assertEqual(self.controller.reached, q)
-            self.assertEqual(self.transport.position, (q - 1) * STEPS_PER_QUADRANT)
+            self.assertEqual(self.transport.position, (0, 2560, 6400, 9280)[q - 1])
         count = len(self.targets())
         for bits in ("1111", None, "1100", "1110", "1111"):
             self.controller.observe(bits)
@@ -116,7 +132,7 @@ class ControllerTests(unittest.TestCase):
         self.controller.observe("1010")
         self.controller.observe("1111")
         self.advance(160)
-        self.assertEqual([line.split()[-1] for line in self.targets()], ["2", "4"])
+        self.assertEqual([line.split()[2] for line in self.targets()], ["2", "4"])
         self.assertEqual(self.controller.reached, 4)
 
     def test_unreadable_cancels_unsent_target(self):

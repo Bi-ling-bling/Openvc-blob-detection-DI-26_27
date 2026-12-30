@@ -13,7 +13,7 @@ inline long normalizedPosition(long position) {
   return result < 0 ? result + OUTPUT_STEPS_PER_REV : result;
 }
 
-inline long shortestDelta(long position, int quadrant) {
-  long delta = normalizedPosition((quadrant - 1) * STEPS_PER_QUADRANT - normalizedPosition(position));
+inline long shortestDelta(long position, long target) {
+  long delta = normalizedPosition(target - normalizedPosition(position));
   return delta > OUTPUT_STEPS_PER_REV / 2L ? delta - OUTPUT_STEPS_PER_REV : delta;
 }

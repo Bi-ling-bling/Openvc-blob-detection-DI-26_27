@@ -18,7 +18,8 @@ import sys
 import cv2
 import numpy as np
 
-from quadrant_control import GEAR_REDUCTION, JOG_PULSES, STEPS_PER_QUADRANT, open_controller, quadrant_for_bits
+from quadrant_control import (BIN_NAMES, DEFAULT_ANGLES, JOG_PULSES, bin_positions,
+                              open_controller, quadrant_for_bits)
 
 
 # Approved physical layout, measured in millimetres.
@@ -43,126 +44,89 @@ def point(x: float, y: float) -> tuple[int, int]:
     return round((x - 3) * SCALE), round((y - 3) * SCALE)
 
 
-def inspect_symbol(
-    gray: np.ndarray,
-    center: tuple[int, int],
-    square=False,
-):
-    """Return 0 for empty, 1 for filled, or None for unclear."""
+# All symbol measurements are in the perspective-corrected card coordinates.
+_RADIUS = 8 * SCALE
+_Y, _X = np.ogrid[-_RADIUS:_RADIUS+1, -_RADIUS:_RADIUS+1]
+_DISTANCE = np.hypot(_X, _Y) / SCALE
+_PAPER = (_DISTANCE >= 6.5) & (_DISTANCE <= 8)
+_CORE = _DISTANCE <= 1.6
+_SEARCH = _DISTANCE <= 5.5
+
+
+def inspect_symbol(gray: np.ndarray, center: tuple[int, int], square=False):
+    """Classify ink relative to the paper around each individual symbol."""
     x, y = center
-    r = 8 * SCALE
+    r = _RADIUS
     patch = gray[y-r:y+r+1, x-r:x+r+1]
-
-    if patch.shape != (2*r+1, 2*r+1):
+    if patch.shape != _DISTANCE.shape:
         return None
 
-    yy, xx = np.ogrid[-r:r+1, -r:r+1]
-    distance = np.sqrt(xx*xx + yy*yy) / SCALE
-
-    paper = patch[(distance >= 6) & (distance <= 8)]
+    paper = patch[_PAPER]
     white = float(np.median(paper))
-
-    # Reject very dark paper or strong variation around the symbol.
-    if (
-        white < 75
-        or np.percentile(paper, 90) - np.percentile(paper, 10) > 55
-    ):
+    if white < 55 or np.percentile(paper, 90) - np.percentile(paper, 10) > 65:
         return None
 
-    dark = (patch < white * 0.65).astype(np.uint8)
-    core = distance <= 2
-    search = distance <= 5.5
-    surrounding = (distance >= 6) & (distance <= 8)
-
-    if dark[search].mean() < 0.035:
-        return 0
-
-    if dark[core].mean() < 0.90 or dark[surrounding].mean() > 0.04:
+    # Use separate empty and filled thresholds. An uncertain mark cannot
+    # silently turn into a zero when the camera exposure changes.
+    ink = float(np.median(patch[_CORE]))
+    contrast = white - ink
+    if contrast < max(28, white * 0.20):
+        if (abs(contrast) < max(12, white * 0.08)
+                and (patch[_SEARCH] < white - max(18, white * 0.14)).mean() < 0.035):
+            return 0
         return None
 
-    contours, _ = cv2.findContours(
-        dark,
-        cv2.RETR_EXTERNAL,
-        cv2.CHAIN_APPROX_SIMPLE,
-    )
-
-    containing = [
-        contour
-        for contour in contours
-        if cv2.pointPolygonTest(
-            contour, (float(r), float(r)), False
-        ) >= 0
-    ]
-
-    if len(containing) != 1:
+    dark = (patch < (ink + white) / 2).astype(np.uint8)
+    if dark[_CORE].mean() < 0.85 or dark[_PAPER].mean() > 0.06:
+        return None
+    contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contour = next((c for c in contours if cv2.pointPolygonTest(c, (r, r), False) >= 0), None)
+    if contour is None:
         return None
 
-    contour = containing[0]
     area = cv2.contourArea(contour)
     expected = (36 if square else np.pi * 16) * SCALE**2
-
-    if not 0.70 * expected <= area <= 1.30 * expected:
+    if not 0.62 * expected <= area <= 1.43 * expected:
         return None
-
     moments = cv2.moments(contour)
-    if moments["m00"] == 0:
-        return None
-
     cx = moments["m10"] / moments["m00"]
     cy = moments["m01"] / moments["m00"]
-
-    if np.hypot(cx-r, cy-r) > 1.1 * SCALE:
+    if np.hypot(cx-r, cy-r) > 1.85 * SCALE:
         return None
-
     _, _, width, height = cv2.boundingRect(contour)
-    if not 0.78 <= width / height <= 1.28:
+    if not 0.72 <= width / height <= 1.39:
         return None
-
-    perimeter = cv2.arcLength(contour, True)
-
+    if dark[_SEARCH].sum() - area > 0.15 * expected:
+        return None
     if square:
-        shape_ok = area / (width * height) > 0.80
-    else:
-        shape_ok = (
-            perimeter > 0
-            and 4 * np.pi * area / perimeter**2 > 0.70
-        )
-
-    # Reject additional marks close to the expected symbol.
-    if dark[search].sum() - area > 0.15 * expected:
-        return None
-
-    return 1 if shape_ok else None
+        # Corner blur rounds off the printed square on small labels.
+        return 1 if area / (width * height) > 0.72 else None
+    perimeter = cv2.arcLength(contour, True)
+    return 1 if 4 * np.pi * area / perimeter**2 > 0.65 else None
 
 
 def border_is_dark(gray: np.ndarray) -> bool:
-    """Check strips through the middle of the expected black border."""
+    """Compare each edge with nearby paper to handle uneven light."""
     s = SCALE
-    strips = (
-        gray[s//2:3*s//2, 5*s:-5*s],
-        gray[-3*s//2:-s//2, 5*s:-5*s],
-        gray[5*s:-5*s, s//2:3*s//2],
-        gray[5*s:-5*s, -3*s//2:-s//2],
-    )
-    paper = np.percentile(gray, 80)
-
-    return paper >= 75 and all(
-        (strip < paper * 0.65).mean() > 0.70
-        for strip in strips
-    )
+    for side in (gray, gray[::-1], gray.T, gray.T[::-1]):
+        edge = side[s//2:3*s//2, 5*s:-5*s].mean(axis=0)
+        paper = side[4*s:6*s, 5*s:-5*s].mean(axis=0)
+        if ((paper - edge) > np.maximum(24, paper * 0.18)).mean() < 0.70:
+            return False
+    return True
 
 
 def detect_card(frame: np.ndarray) -> Reading:
     """Detect one card without modifying the input frame."""
-    scale = min(1.0, 960 / frame.shape[1])
+    scale = min(1.0, 1600 / frame.shape[1])
+    full_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     small = (
-        cv2.resize(frame, None, fx=scale, fy=scale)
+        cv2.resize(full_gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         if scale < 1
-        else frame
+        else full_gray
     )
 
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    gray = cv2.GaussianBlur(gray, (5, 5), 0)
+    gray = cv2.GaussianBlur(small, (3, 3), 0)
 
     adaptive = cv2.adaptiveThreshold(
         gray,
@@ -190,7 +154,7 @@ def detect_card(frame: np.ndarray) -> Reading:
 
         for contour in contours:
             area = cv2.contourArea(contour)
-            if area < 10000 or area > gray.size * 0.95:
+            if area < 3200 or area > gray.size * 0.95:
                 continue
 
             quad = cv2.approxPolyDP(
@@ -214,11 +178,11 @@ def detect_card(frame: np.ndarray) -> Reading:
                 quad - np.roll(quad, 1, axis=0),
                 axis=1,
             )
-            if np.min(sides) < 80:
+            if np.min(sides) < 40:
                 continue
 
             if any(
-                np.linalg.norm(quad - old) < 12
+                np.linalg.norm(quad - old) < 2
                 for _, old in candidates
             ):
                 continue
@@ -233,26 +197,26 @@ def detect_card(frame: np.ndarray) -> Reading:
         [0, height-1],
     ])
 
-    unclear = None
+    unclear = []
     valid = []
 
     candidates.sort(key=lambda item: item[0], reverse=True)
 
+    marker = point(*MARKER)
+    corner_size = tuple(v + _RADIUS + 1 for v in marker)
     for _, quad in candidates[:12]:
         for shift in range(4):
-            oriented = np.roll(quad, shift, axis=0)
+            oriented = np.roll(quad, shift, axis=0) / scale
             transform = cv2.getPerspectiveTransform(
                 oriented, destination
             )
-            card = cv2.warpPerspective(small, transform, SIZE)
-            card_gray = cv2.cvtColor(card, cv2.COLOR_BGR2GRAY)
-
-            if not border_is_dark(card_gray):
+            # Most candidate orientations have no corner mark. Warp just
+            # that corner before paying for the whole full-resolution card.
+            corner = cv2.warpPerspective(full_gray, transform, corner_size)
+            if inspect_symbol(corner, marker, square=True) != 1:
                 continue
-
-            if inspect_symbol(
-                card_gray, point(*MARKER), square=True
-            ) != 1:
+            card_gray = cv2.warpPerspective(full_gray, transform, SIZE)
+            if not border_is_dark(card_gray):
                 continue
 
             symbols = [
@@ -264,7 +228,7 @@ def detect_card(frame: np.ndarray) -> Reading:
                 for bit in symbols
             )
 
-            preview = card.copy()
+            preview = cv2.cvtColor(card_gray, cv2.COLOR_GRAY2BGR)
             cv2.rectangle(
                 preview,
                 point(11, 11),
@@ -299,26 +263,33 @@ def detect_card(frame: np.ndarray) -> Reading:
             result = Reading(
                 "Code unclear: " + bits,
                 None,
-                oriented / scale,
+                oriented,
                 preview,
             )
 
             if None in symbols:
-                unclear = result
+                unclear.append(result)
             else:
                 result.bits = bits
                 result.message = "Code " + bits
                 valid.append(result)
 
-    if len(valid) > 1:
+    # The two threshold masks can find slightly different outlines of
+    # the same label. Reject conflicting IDs or distinct cards in view.
+    if valid:
+        first = valid[0]
+        tolerance = 0.10 * np.linalg.norm(first.quad[1] - first.quad[0])
+        if all(candidate.bits in (None, first.bits) and
+               np.max(np.linalg.norm(first.quad - candidate.quad, axis=1)) < tolerance
+               for candidate in valid + unclear):
+            return first
         return Reading(
             "Multiple cards or ambiguous detection: show one card"
         )
 
-    if valid:
-        return valid[0]
-
-    return unclear or Reading(
+    if unclear:
+        return unclear[0]
+    return Reading(
         "No readable card: show border and top-left marker"
     )
 
@@ -416,7 +387,15 @@ def main() -> int:
     motor_options.add_argument("--dry-run", action="store_true", help="Simulate motor; no serial port opened")
     parser.add_argument("--serial-debug", action="store_true",
                         help="Print complete Arduino RX/TX lines in the terminal")
+    parser.add_argument("--bin-angles", nargs=4, type=float, default=DEFAULT_ANGLES,
+                        help="Clockwise angles from upper left (default 0 72 180 261)")
+    parser.add_argument("--reverse-bins", action="store_true",
+                        help="Use if positive jog ] moves counterclockwise")
     args = parser.parse_args()
+    try:
+        positions = bin_positions(args.bin_angles, args.reverse_bins)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.serial_debug:
         logging.basicConfig(level=logging.DEBUG, format="%(levelname)s: %(message)s")
 
@@ -452,12 +431,12 @@ def main() -> int:
     motor = None
     if args.serial or args.dry_run:
         try:
-            motor = open_controller(args.serial, args.dry_run)
+            motor = open_controller(args.serial, args.dry_run, positions=positions)
         except (OSError, RuntimeError, ValueError) as exc:
             capture.release()
             print(f"Cannot open motor connection: {exc}", file=sys.stderr)
             return 1
-        print(f"{GEAR_REDUCTION}:1 output: {STEPS_PER_QUADRANT} pulses/90 deg. [ / ] = jog -/+{JOG_PULSES} pulses (4.5 output deg), z = Q1 zero, s = STOP")
+        print(f"Clockwise bins {args.bin_angles} deg, motor positions {positions}. [ / ] = jog -/+{JOG_PULSES} pulses (4.5 output deg), z = Q1 zero, s = STOP")
     last_reset = 0
 
     try:
@@ -495,7 +474,8 @@ def main() -> int:
                     flower = int(reading.bits, 2) + 1
                     message = f"{reading.bits}  Flower {flower}"
                     if motor:
-                        message += f"  Q{quadrant_for_bits(reading.bits)}"
+                        q = quadrant_for_bits(reading.bits)
+                        message += f"  Q{q} {BIN_NAMES[q-1]}"
                 else:
                     message = (
                         f"Checking {reading.bits} "
