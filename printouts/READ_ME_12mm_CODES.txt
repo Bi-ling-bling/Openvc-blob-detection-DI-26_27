@@ -1,3 +1,5 @@
+OLD: these codes are for the earlier four-dot version and do not work with the current two-dot reader.
+
 All 16 flower codes, 0000 through 1111.
 
 Print flower_all_16_codes_12mm_letter.pdf on US Letter at 100% / Actual size.

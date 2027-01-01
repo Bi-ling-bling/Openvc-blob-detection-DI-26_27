@@ -1,7 +1,7 @@
 import unittest
 
 from quadrant_control import (
-    QuadrantController, SimulatedTransport, quadrant_for_bits, shortest_delta,
+    QuadrantController, SimulatedTransport, group_for_bits, shortest_delta,
     STEPS_PER_REV, GEAR_REDUCTION, OUTPUT_STEPS_PER_REV, STEPS_PER_QUADRANT,
     JOG_PULSES, MOVE_TIMEOUT, READY_LINE, motion_duration, bin_positions,
 )
@@ -27,44 +27,54 @@ class ControllerTests(unittest.TestCase):
     def targets(self):
         return [line for line in self.transport.commands if line.startswith("Q ")]
 
-    def test_all_sixteen_patterns(self):
-        for code in range(16):
-            self.assertEqual(quadrant_for_bits(f"{code:04b}"), code // 4 + 1)
+    def test_all_three_patterns(self):
+        for bits, group in (("10", 1), ("01", 2), ("11", 3)):
+            self.assertEqual(group_for_bits(bits), group)
+
+    def test_default_positions(self):
+        self.assertEqual(bin_positions(), (0, 4267, 8533))
+        self.assertEqual(bin_positions(reverse=True), (0, 8533, 4267))
 
     def test_custom_bins(self):
-        for angles in [(1, 70, 175, 260), (0, 0, 180, 270), (0, 170, 120, 360)]:
+        for angles in [(1, 120, 240), (0, 0, 180), (0, 180, 180), (0, 240, 120), (0, 120, 360),
+                       (0, 120), (0, 90, 180, 270), (0, 0.001, 180), (0, 180, 359.999)]:
             with self.assertRaises(ValueError):
                 bin_positions(angles)
-        positions = bin_positions((0, 81, 180, 270), reverse=True)
-        self.assertEqual(positions, (0, 9920, 6400, 3200))
+        positions = bin_positions((0, 81, 180), reverse=True)
+        self.assertEqual(positions, (0, 9920, 6400))
         self.controller = QuadrantController(self.transport, lambda: self.now, positions=positions)
         self.transport._emit(READY_LINE)
         self.controller.poll()
         self.zero()
-        self.controller.observe("0101")
+        self.controller.observe("01")
         self.controller.poll()
         self.advance()
         self.assertEqual(self.transport.position, 9920)
         self.assertEqual(self.controller.reached, 2)
 
     def test_invalid_patterns(self):
-        for bits in (None, "", "000", "00000", "10?0", " 001", 1010, "abcd"):
+        for bits in (None, "", "0", "00", "000", "100", "0011", "1010", "1?", "?0", " 1", "10 ", 10, "ab"):
             with self.subTest(bits=bits):
                 with self.assertRaises(ValueError):
-                    quadrant_for_bits(bits)
+                    group_for_bits(bits)
                 self.controller.observe(bits)
                 self.controller.poll()
                 self.assertEqual(self.targets(), [])
 
     def test_all_shortest_paths_and_wrapped_positions(self):
         for position in range(-2 * OUTPUT_STEPS_PER_REV, 2 * OUTPUT_STEPS_PER_REV + 1, JOG_PULSES):
-            for q in range(1, 5):
+            for q in range(1, 4):
                 delta = shortest_delta(position, q)
                 self.assertLessEqual(abs(delta), 6400)
-                self.assertEqual((position + delta) % 12800, (0, 2560, 6400, 9280)[q - 1])
-        self.assertEqual(shortest_delta(0, 4), -3520)
-        self.assertEqual(shortest_delta(9280, 1), 3520)
-        self.assertEqual(shortest_delta(0, 3), 6400)
+                self.assertEqual((position + delta) % 12800, (0, 4267, 8533)[q - 1])
+        self.assertEqual(shortest_delta(0, 2), 4267)
+        self.assertEqual(shortest_delta(0, 3), -4267)
+        self.assertEqual(shortest_delta(4267, 3), 4266)
+        self.assertEqual(shortest_delta(8533, 1), 4267)
+        self.assertEqual(shortest_delta(6400, 1), 6400)  # Exact half turn goes positive.
+        for q in (0, 4):
+            with self.assertRaises(ValueError):
+                shortest_delta(0, q)
 
     def test_4_to_1_output_counts_and_travel_times(self):
         self.assertEqual(STEPS_PER_REV, 3200)
@@ -74,18 +84,19 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(JOG_PULSES, 160)
         self.assertAlmostEqual(motion_duration(3200), 1.425)
         self.assertAlmostEqual(motion_duration(6400), 2.225)
+        self.assertAlmostEqual(motion_duration(4267), 1.69175)
         self.assertGreater(MOVE_TIMEOUT, motion_duration(6400))
 
     def test_geared_move_remains_active_midway_then_completes(self):
         self.zero()
-        self.controller.observe("1010")
+        self.controller.observe("11")
         self.controller.poll()
         self.advance(1)
         self.assertIsNotNone(self.controller.pending)
         self.assertFalse(self.controller.failed)
         self.advance(4)
         self.assertEqual(self.controller.reached, 3)
-        self.assertEqual(self.transport.position, 6400)
+        self.assertEqual(self.transport.position, 8533)
         self.assertFalse(self.controller.failed)
 
     def test_old_or_mismatched_gear_firmware_never_arms(self):
@@ -106,40 +117,47 @@ class ControllerTests(unittest.TestCase):
                 self.assertIn("GEAR 4", self.controller.fault_reason)
 
     def test_no_motion_without_zero(self):
-        self.controller.observe("1111")
+        self.controller.observe("11")
         self.advance()
+        self.assertEqual(self.targets(), [])
+
+    def test_blank_label_never_moves_after_zero(self):
+        self.zero()
+        self.controller.observe("00")
+        self.advance()
+        self.assertIsNone(self.controller.bits)
         self.assertEqual(self.targets(), [])
 
     def test_all_quadrants_ack_done_and_repeat_suppression(self):
         self.zero()
-        for q, bits in enumerate(("0011", "0101", "1010", "1111"), 1):
+        for q, bits in enumerate(("10", "01", "11"), 1):
             self.controller.observe(bits)
             self.controller.poll()
             self.advance()
             self.assertEqual(self.controller.reached, q)
-            self.assertEqual(self.transport.position, (0, 2560, 6400, 9280)[q - 1])
+            self.assertEqual(self.transport.position, (0, 4267, 8533)[q - 1])
         count = len(self.targets())
-        for bits in ("1111", None, "1100", "1110", "1111"):
+        for bits in ("11", None, "00", "11", "11"):
             self.controller.observe(bits)
             self.advance()
         self.assertEqual(len(self.targets()), count)
-        self.assertEqual(self.controller.bits, "1111")
+        self.assertEqual(self.controller.bits, "11")
 
     def test_only_latest_stable_target_after_inflight_motion(self):
         self.zero()
-        self.controller.observe("0101")
+        self.controller.observe("01")
         self.controller.poll()
-        self.controller.observe("1010")
-        self.controller.observe("1111")
+        self.controller.observe("10")
+        self.controller.observe("11")
         self.advance(160)
-        self.assertEqual([line.split()[2] for line in self.targets()], ["2", "4"])
-        self.assertEqual(self.controller.reached, 4)
+        self.assertEqual([line.split()[2] for line in self.targets()], ["2", "3"])
+        self.assertEqual(self.controller.reached, 3)
 
     def test_unreadable_cancels_unsent_target(self):
         self.zero()
-        self.controller.observe("0101")
+        self.controller.observe("01")
         self.controller.poll()
-        self.controller.observe("1111")
+        self.controller.observe("11")
         self.controller.observe(None)
         self.advance()
         self.assertEqual(len(self.targets()), 1)
@@ -147,13 +165,13 @@ class ControllerTests(unittest.TestCase):
 
     def test_stop_preempts_and_requires_new_zero(self):
         self.zero()
-        self.controller.observe("1010")
+        self.controller.observe("11")
         self.controller.poll()
         self.controller.stop()
         self.controller.poll()
         self.assertIsNone(self.transport.motion)
         self.assertFalse(self.controller.calibrated)
-        self.controller.observe("1111")
+        self.controller.observe("11")
         self.advance()
         self.assertEqual(len(self.targets()), 1)
         self.assertFalse(self.controller.failed)
@@ -170,7 +188,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_unexpected_reset_invalidates_position(self):
         self.zero()
-        self.controller.observe("1010")
+        self.controller.observe("11")
         self.controller.poll()
         self.transport.motion = None
         self.transport.calibrated = False
@@ -193,10 +211,10 @@ class ControllerTests(unittest.TestCase):
 
     def test_wrong_done_position_is_rejected(self):
         self.zero()
-        self.controller.observe("1111")
+        self.controller.observe("11")
         self.controller.poll()
         token = self.controller.pending.token
-        self.transport._emit(f"DONE {token} Q 4 POS 0")
+        self.transport._emit(f"DONE {token} Q 3 POS 0")
         self.controller.poll()
         self.assertTrue(self.controller.failed)
 
@@ -228,7 +246,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_done_timeout_despite_live_heartbeat(self):
         self.zero()
-        self.controller.observe("1010")
+        self.controller.observe("11")
         self.controller.poll()
         end, position, reply = self.transport.motion
         self.transport.motion = (end + 100, position, reply)

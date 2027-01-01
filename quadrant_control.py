@@ -31,31 +31,34 @@ def motion_duration(pulses: int) -> float:
 MOVE_TIMEOUT = max(20, math.ceil(1.25 * motion_duration(OUTPUT_STEPS_PER_REV // 2) + 5))
 
 
-def quadrant_for_bits(bits: str) -> int:
-    """Bits stay in the reader's left-to-right order; retain all four bits."""
-    if not isinstance(bits, str) or len(bits) != 4 or set(bits) - {"0", "1"}:
-        raise ValueError("Expected exactly four binary digits")
-    return int(bits[:2], 2) + 1
+GROUPS = {"10": 1, "01": 2, "11": 3}
 
 
-BIN_NAMES = ("upper left", "upper right", "lower right", "lower left")
-DEFAULT_ANGLES = (0, 72, 180, 261)
+def group_for_bits(bits: str) -> int:
+    """Bits are the left and right dots; "00" (no dots) is not a group."""
+    if not isinstance(bits, str) or bits not in GROUPS:
+        raise ValueError("Expected 10, 01 or 11")
+    return GROUPS[bits]
+
+
+BIN_NAMES = ("start position", "second position", "third position")
+DEFAULT_ANGLES = (0, 120, 240)  # Assumed even spacing; tune with --bin-angles.
 
 
 def bin_positions(angles=DEFAULT_ANGLES, reverse=False):
-    """Clockwise degrees from the manually aligned upper-left bin."""
-    if (len(angles) != 4 or angles[0] != 0 or
-            not 0 < angles[1] < angles[2] < angles[3] < 360):
-        raise ValueError("Use 0 followed by three increasing angles below 360")
+    """Clockwise degrees from the manually aligned group 1 bin."""
+    if (len(angles) != 3 or angles[0] != 0 or
+            not 0 < angles[1] < angles[2] < 360):
+        raise ValueError("Use 0 followed by two increasing angles below 360")
     positions = tuple(round(a * OUTPUT_STEPS_PER_REV / 360) for a in angles)
-    if len(set(positions)) < 4 or positions[-1] >= OUTPUT_STEPS_PER_REV:
+    if len(set(positions)) < 3 or positions[-1] >= OUTPUT_STEPS_PER_REV:
         raise ValueError("Bin positions must differ by at least one motor pulse")
     return tuple((-p if reverse else p) % OUTPUT_STEPS_PER_REV for p in positions)
 
 
 def shortest_delta(position: int, quadrant: int, positions=bin_positions()) -> int:
-    if quadrant not in (1, 2, 3, 4):
-        raise ValueError("Quadrant must be 1..4")
+    if quadrant not in (1, 2, 3):
+        raise ValueError("Group must be 1..3")
     delta = (positions[quadrant - 1] - position) % OUTPUT_STEPS_PER_REV
     return delta - OUTPUT_STEPS_PER_REV if delta > OUTPUT_STEPS_PER_REV // 2 else delta
 
@@ -100,7 +103,7 @@ class QuadrantController:
         """Pass only a five-frame confirmed code, or None when unconfirmed."""
         if bits is not None:
             try:
-                quadrant_for_bits(bits)
+                group_for_bits(bits)
             except ValueError:
                 bits = None
         self.bits = bits
@@ -202,7 +205,7 @@ class QuadrantController:
             self.bits = None
             self.reached = None
             self._startup_samples.clear()
-            self.message = f"{GEAR_REDUCTION}:1 gear; align Q1 with [ / ]; press z to calibrate"
+            self.message = f"{GEAR_REDUCTION}:1 gear; align group 1 with [ / ]; press z to calibrate"
             return
         if fields == ["PONG"]:
             return
@@ -232,22 +235,22 @@ class QuadrantController:
             if fields != expected:
                 raise ValueError(f"Unexpected target completion: {line}")
             self.reached = q
-            self.message = f"Holding Q{q} ({BIN_NAMES[q - 1]})"
+            self.message = f"Holding group {q} ({BIN_NAMES[q - 1]})"
         elif pending.command == "ZERO":
             if fields != ["DONE", str(token), "ZERO", "POS", "0"]:
                 raise ValueError(line)
             self.calibrated = True
             self.reached = 1
-            self.message = "Zero calibrated; holding Q1"
+            self.message = "Zero calibrated; holding group 1"
         elif pending.command == "STOP":
             if fields != ["DONE", str(token), "STOP", "NEED_ZERO"]:
                 raise ValueError(line)
-            self.message = "Stopped; align Q1 and press z to recalibrate"
+            self.message = "Stopped; align group 1 and press z to recalibrate"
         elif pending.command == "JOG":
             if len(fields) != 5 or fields[2:4] != ["JOG", "POS"]:
                 raise ValueError(line)
             int(fields[-1])
-            self.message = "Jog complete; align Q1, then press z"
+            self.message = "Jog complete; align group 1, then press z"
         self.pending = None
 
     def poll(self):
@@ -288,7 +291,7 @@ class QuadrantController:
                 if now - self.pending.sent > limit:
                     raise OSError("Command acknowledgment/completion timed out")
             elif self.calibrated and self.bits is not None:
-                q = quadrant_for_bits(self.bits)
+                q = group_for_bits(self.bits)
                 if q != self.reached:
                     self._command("Q", q)
         except (OSError, ValueError, UnicodeError) as exc:
@@ -381,11 +384,11 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description="Simulate quadrant commands; no hardware is opened")
-    parser.add_argument("bits", nargs="*", default=["0011", "0101", "1010", "1111", "0011"])
+    parser.add_argument("bits", nargs="*", default=["10", "01", "11", "10"])
     args = parser.parse_args()
     for bits in args.bits:
         try:
-            quadrant_for_bits(bits)
+            group_for_bits(bits)
         except ValueError as exc:
             parser.error(str(exc))
     now = [0.0]
@@ -397,7 +400,7 @@ def main():
     controller.poll()
     print("DRY RUN: simulated zero established; no physical motor connected")
     for bits in args.bits:
-        q = quadrant_for_bits(bits)
+        q = group_for_bits(bits)
         delta = shortest_delta(transport.position, q)
         controller.observe(bits)
         controller.poll()
@@ -408,7 +411,7 @@ def main():
                 break
         if controller.failed or controller.pending is not None:
             raise RuntimeError(controller.message)
-        print(f"{bits} -> Q{q}: {delta:+d} pulses; {controller.message}")
+        print(f"{bits} -> group {q}: {delta:+d} pulses; {controller.message}")
     controller.close()
 
 

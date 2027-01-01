@@ -1,4 +1,4 @@
-"""Read four-bit flower cards using OpenCV.
+"""Read two-dot flower group cards using OpenCV.
 
 Run:
     python flower_reader.py
@@ -18,15 +18,16 @@ import sys
 import cv2
 import numpy as np
 
-from quadrant_control import (BIN_NAMES, DEFAULT_ANGLES, JOG_PULSES, bin_positions,
-                              open_controller, quadrant_for_bits)
+from quadrant_control import (DEFAULT_ANGLES, JOG_PULSES, bin_positions,
+                              group_for_bits, open_controller)
 
 
 # Approved physical layout, measured in millimetres.
 # The perspective-corrected image starts at the outside of the black border.
 SCALE = 8
 SIZE = (94 * SCALE, 54 * SCALE)
-DOTS = [(x, 35) for x in (20, 40, 60, 80)]
+DOTS = [(30, 36), (70, 36)]
+DOT_RADIUS = 12
 MARKER = (15, 15)
 STABLE_FRAMES = 5
 
@@ -45,39 +46,52 @@ def point(x: float, y: float) -> tuple[int, int]:
 
 
 # All symbol measurements are in the perspective-corrected card coordinates.
-_RADIUS = 8 * SCALE
-_Y, _X = np.ogrid[-_RADIUS:_RADIUS+1, -_RADIUS:_RADIUS+1]
-_DISTANCE = np.hypot(_X, _Y) / SCALE
-_PAPER = (_DISTANCE >= 6.5) & (_DISTANCE <= 8)
-_CORE = _DISTANCE <= 1.6
-_SEARCH = _DISTANCE <= 5.5
+class Masks:
+    """Sampling regions for one kind of printed symbol, sized in millimetres."""
+
+    def __init__(self, patch, paper, core, search, area, empty_ink):
+        self.radius = round(patch * SCALE)
+        y, x = np.ogrid[-self.radius:self.radius+1, -self.radius:self.radius+1]
+        self.distance = np.hypot(x, y) / SCALE
+        self.paper = (self.distance >= paper) & (self.distance <= patch)
+        self.core = self.distance <= core
+        self.search = self.distance <= search
+        self.area = area * SCALE**2
+        # Largest dark fraction of the search region still read as empty.
+        self.empty_ink = empty_ink
+
+
+SQUARE_MASKS = Masks(patch=8, paper=6.5, core=1.6, search=5.5, area=36, empty_ink=0.035)
+DOT_MASKS = Masks(patch=16.5, paper=14.5, core=5, search=13.5,
+                  area=np.pi * DOT_RADIUS**2, empty_ink=0.012)
 
 
 def inspect_symbol(gray: np.ndarray, center: tuple[int, int], square=False):
     """Classify ink relative to the paper around each individual symbol."""
+    masks = SQUARE_MASKS if square else DOT_MASKS
     x, y = center
-    r = _RADIUS
+    r = masks.radius
     patch = gray[y-r:y+r+1, x-r:x+r+1]
-    if patch.shape != _DISTANCE.shape:
+    if patch.shape != masks.distance.shape:
         return None
 
-    paper = patch[_PAPER]
+    paper = patch[masks.paper]
     white = float(np.median(paper))
     if white < 55 or np.percentile(paper, 90) - np.percentile(paper, 10) > 65:
         return None
 
     # Use separate empty and filled thresholds. An uncertain mark cannot
     # silently turn into a zero when the camera exposure changes.
-    ink = float(np.median(patch[_CORE]))
+    ink = float(np.median(patch[masks.core]))
     contrast = white - ink
     if contrast < max(28, white * 0.20):
         if (abs(contrast) < max(12, white * 0.08)
-                and (patch[_SEARCH] < white - max(18, white * 0.14)).mean() < 0.035):
+                and (patch[masks.search] < white - max(18, white * 0.14)).mean() < masks.empty_ink):
             return 0
         return None
 
     dark = (patch < (ink + white) / 2).astype(np.uint8)
-    if dark[_CORE].mean() < 0.85 or dark[_PAPER].mean() > 0.06:
+    if dark[masks.core].mean() < 0.85 or dark[masks.paper].mean() > 0.06:
         return None
     contours, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     contour = next((c for c in contours if cv2.pointPolygonTest(c, (r, r), False) >= 0), None)
@@ -85,7 +99,7 @@ def inspect_symbol(gray: np.ndarray, center: tuple[int, int], square=False):
         return None
 
     area = cv2.contourArea(contour)
-    expected = (36 if square else np.pi * 16) * SCALE**2
+    expected = masks.area
     if not 0.62 * expected <= area <= 1.43 * expected:
         return None
     moments = cv2.moments(contour)
@@ -96,7 +110,7 @@ def inspect_symbol(gray: np.ndarray, center: tuple[int, int], square=False):
     _, _, width, height = cv2.boundingRect(contour)
     if not 0.72 <= width / height <= 1.39:
         return None
-    if dark[_SEARCH].sum() - area > 0.15 * expected:
+    if dark[masks.search].sum() - area > 0.15 * expected:
         return None
     if square:
         # Corner blur rounds off the printed square on small labels.
@@ -203,7 +217,7 @@ def detect_card(frame: np.ndarray) -> Reading:
     candidates.sort(key=lambda item: item[0], reverse=True)
 
     marker = point(*MARKER)
-    corner_size = tuple(v + _RADIUS + 1 for v in marker)
+    corner_size = tuple(v + SQUARE_MASKS.radius + 1 for v in marker)
     for _, quad in candidates[:12]:
         for shift in range(4):
             oriented = np.roll(quad, shift, axis=0) / scale
@@ -246,14 +260,14 @@ def detect_card(frame: np.ndarray) -> Reading:
                 cv2.circle(
                     preview,
                     point(*position),
-                    round(5.5 * SCALE),
+                    round((DOT_RADIUS + 1.5) * SCALE),
                     color,
                     2,
                 )
                 cv2.putText(
                     preview,
                     "?" if bit is None else str(bit),
-                    point(position[0]-2, 46),
+                    point(position[0]-2, 54),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.8,
                     color,
@@ -268,6 +282,10 @@ def detect_card(frame: np.ndarray) -> Reading:
             )
 
             if None in symbols:
+                unclear.append(result)
+            elif 1 not in symbols:
+                # Still a card in view for the ambiguity check below.
+                result.message = "No dots: not a valid group"
                 unclear.append(result)
             else:
                 result.bits = bits
@@ -295,14 +313,13 @@ def detect_card(frame: np.ndarray) -> Reading:
 
 
 def write_templates(path: Path) -> None:
-    """Generate all 16 cards across three A4 landscape pages."""
+    """Generate the three group cards on one A4 landscape page."""
     cards = []
 
-    for number in range(16):
-        bits = f"{number:04b}"
+    for bits in ("10", "01", "11"):
         circles = "".join(
-            f'<circle cx="{x}" cy="35" r="4" fill="black"/>'
-            for (x, _), bit in zip(DOTS, bits)
+            f'<circle cx="{x}" cy="{y}" r="{DOT_RADIUS}" fill="black"/>'
+            for (x, y), bit in zip(DOTS, bits)
             if bit == "1"
         )
         cards.append(
@@ -315,15 +332,12 @@ def write_templates(path: Path) -> None:
 <rect x="12" y="12" width="6" height="6" fill="black"/>
 {circles}
 </svg>
-<div class="caption">{bits} — Flower {number+1}
+<div class="caption">{bits} — Group {group_for_bits(bits)}
 (cut off caption)</div>
 </div>'''
         )
 
-    pages = "".join(
-        "<section>" + "".join(cards[i:i+6]) + "</section>"
-        for i in range(0, 16, 6)
-    )
+    pages = "<section>" + "".join(cards) + "</section>"
 
     html = '''<!doctype html>
 <html>
@@ -337,9 +351,7 @@ section {
     display: grid;
     grid-template-columns: repeat(2, 100mm);
     column-gap: 10mm;
-    break-after: page;
 }
-section:last-child { break-after: auto; }
 .card {
     width: 100mm;
     height: 63mm;
@@ -357,7 +369,7 @@ svg { display: block; outline: 0.2mm dashed #aaa; }
 </head>
 <body>
 <p class="instructions">
-All 16 cards on three pages (6 + 6 + 4).
+The three group cards (10, 01, 11) on one page.
 Print at 100% / actual size, A4 landscape,
 with headers and footers disabled.
 Measure each card: 100 × 60 mm.
@@ -387,8 +399,8 @@ def main() -> int:
     motor_options.add_argument("--dry-run", action="store_true", help="Simulate motor; no serial port opened")
     parser.add_argument("--serial-debug", action="store_true",
                         help="Print complete Arduino RX/TX lines in the terminal")
-    parser.add_argument("--bin-angles", nargs=4, type=float, default=DEFAULT_ANGLES,
-                        help="Clockwise angles from upper left (default 0 72 180 261)")
+    parser.add_argument("--bin-angles", nargs=3, type=float, default=DEFAULT_ANGLES,
+                        help="Clockwise angles from the group 1 bin (default 0 120 240)")
     parser.add_argument("--reverse-bins", action="store_true",
                         help="Use if positive jog ] moves counterclockwise")
     args = parser.parse_args()
@@ -436,7 +448,7 @@ def main() -> int:
             capture.release()
             print(f"Cannot open motor connection: {exc}", file=sys.stderr)
             return 1
-        print(f"Clockwise bins {args.bin_angles} deg, motor positions {positions}. [ / ] = jog -/+{JOG_PULSES} pulses (4.5 output deg), z = Q1 zero, s = STOP")
+        print(f"Clockwise bins {args.bin_angles} deg, motor positions {positions}. [ / ] = jog -/+{JOG_PULSES} pulses (4.5 output deg), z = group 1 zero, s = STOP")
     last_reset = 0
 
     try:
@@ -471,11 +483,7 @@ def main() -> int:
 
                 if len(history) == STABLE_FRAMES:
                     confirmed_bits = reading.bits
-                    flower = int(reading.bits, 2) + 1
-                    message = f"{reading.bits}  Flower {flower}"
-                    if motor:
-                        q = quadrant_for_bits(reading.bits)
-                        message += f"  Q{q} {BIN_NAMES[q-1]}"
+                    message = f"{reading.bits}  Group {group_for_bits(reading.bits)}"
                 else:
                     message = (
                         f"Checking {reading.bits} "
