@@ -112,7 +112,7 @@ environment (Python 3.13 is supported):
 
 ```bash
 cd ~/di-blob-detection
-git switch codex/four-bin-sorter-v2
+git switch three-group-sorter
 git pull --ff-only
 source .venv/bin/activate
 python -m pip install -r requirements.txt
